@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { registerUser, loginUser, generateToken } from '../services/auth.service.js';
+import { registerUser, loginUser, generateToken, LoginRejected } from '../services/auth.service.js';
 import { User } from '../models/user.model.js';
 
 export const register = async (req, res, next) => {
@@ -62,8 +62,10 @@ export const login = async (req, res, next) => {
       },
     });
   } catch (error) {
-    const status = error.message === 'Account is suspended' ? 401 : 401;
-    res.status(status).json({ message: error.message });
+    if (error instanceof LoginRejected) return res.status(401).json({ message: error.message });
+    // Do not forward arbitrary driver status codes or validation messages to
+    // an unauthenticated caller; treat unknown failures as internal errors.
+    next(new Error('Unexpected login failure', { cause: error }));
   }
 };
 

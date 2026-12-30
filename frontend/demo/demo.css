@@ -1,0 +1,31 @@
+.demo-toolbar { justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.demo-toolbar-actions { display: flex; gap: 6px; align-items: center; }
+.demo-toolbar .demo-toolbar-actions button.secondary { width: auto; height: auto; min-height: 44px; padding: 6px 10px; gap: 6px; }
+.demo-badge, .demo-eyebrow { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 750; letter-spacing: .075em; }
+.demo-badge { background: var(--success-soft); color: var(--success); border-radius: 999px; padding: 6px 12px; }
+.demo-side-note { margin: auto 10px 14px; padding: 14px 0 0; border-top: 1px solid var(--border); display: grid; gap: 5px; color: var(--text-dim); }
+.demo-side-note strong { color: var(--text); }
+.demo-side-note p { font-size: 12px; }
+.demo-hero { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--primary); display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: clamp(18px, 3cqw, 28px); margin-bottom: 24px; }
+.demo-hero-copy { min-width: 0; }
+.demo-eyebrow { color: var(--text-dim); margin-bottom: 8px; }
+.demo-hero h2 { font-size: clamp(22px, 3cqw, 32px); margin-bottom: 8px; line-height: 1.2; }
+.demo-hero p { max-width: 650px; color: var(--text-dim); }
+.demo-step-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+.demo-step-links .btn { justify-content: center; gap: 8px; white-space: normal; }
+.demo-hide { flex-shrink: 0; }
+.demo-note { color: var(--text-dim); font-size: 12px; margin-bottom: 16px; }
+@media(max-width: 720px) {
+  .demo-side-note { display: none; }
+  .demo-layout .sidebar nav { display: flex; flex-wrap: wrap; }
+  .demo-layout .sidebar nav a { flex: 1 1 72px; }
+  .demo-toolbar { justify-content: space-between; }
+  .demo-toolbar .demo-toolbar-actions button.secondary { padding: 6px; font-size: 12px; }
+  .demo-hero { flex-wrap: wrap; gap: 8px; }
+  .demo-step-links { margin-top: 14px; }
+  .demo-step-links .btn { width: 100%; }
+  .demo-hide { margin-left: auto; }
+}
+@media(max-width: 420px) {
+  .demo-toolbar .demo-toolbar-actions { width: 100%; justify-content: flex-end; }
+}

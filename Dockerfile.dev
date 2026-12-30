@@ -1,0 +1,23 @@
+FROM node:22.24.0-bookworm-slim AS dev-base
+ENV NODE_ENV=development
+WORKDIR /app
+RUN chown node:node /app
+USER node
+
+FROM dev-base AS backend
+COPY --chown=node:node backend/package.json backend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --chown=node:node backend/server.js ./
+COPY --chown=node:node backend/src/ ./src/
+COPY --chown=node:node backend/scripts/seed.js ./scripts/
+COPY --chmod=0555 docker/backend-dev-entrypoint.sh /usr/local/bin/invoiceflow-backend-dev
+ENTRYPOINT ["/usr/local/bin/invoiceflow-backend-dev"]
+CMD ["node", "--watch", "server.js"]
+
+FROM dev-base AS frontend
+COPY --chown=node:node frontend/package.json frontend/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY --chown=node:node frontend/index.html frontend/vite.config.js frontend/vite.compose.config.js ./
+COPY --chown=node:node frontend/public/ ./public/
+COPY --chown=node:node frontend/src/ ./src/
+CMD ["node", "node_modules/vite/bin/vite.js", "--config", "vite.compose.config.js"]

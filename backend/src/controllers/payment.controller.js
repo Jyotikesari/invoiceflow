@@ -1,9 +1,10 @@
+import { applyPayment } from '../services/payment.service.js';
 import { Invoice } from '../models/invoice.model.js';
 import { Payment } from '../models/payment.model.js';
 import { LedgerEntry } from '../models/ledger.model.js';
 import { Client } from '../models/client.model.js';
-import { withLock } from '../utils/lock.js';
-import { getInvoiceBalance, postPayment, postReversal } from '../services/ledger.service.js';
+import { financialError, invoiceForWrite, withFinancialWrite } from '../utils/financial-write.js';
+import { assertReconciled, getInvoiceBalance, postReversal } from '../services/ledger.service.js';
 
 export const recordPayment = async (req, res, next) => {
   try {
@@ -22,58 +23,9 @@ export const recordPayment = async (req, res, next) => {
       return res.status(400).json({ message: 'Invalid payment date' });
     }
 
-    await withLock('invoice-' + String(invoiceId).toLowerCase(), async () => {
-      const invoice = await Invoice.findOne({ _id: invoiceId, freelancer: req.user._id });
-      if (!invoice) return res.status(404).json({ message: 'Invoice not found' });
-
-      // Idempotency is only meaningful inside the authorized invoice and account.
-      const existing = await Payment.findOne({ idempotencyKey });
-      if (existing) {
-        if (!existing.invoice.equals(invoice._id) || !existing.recordedBy.equals(req.user._id)) {
-          return res.status(409).json({ message: 'Idempotency key already in use' });
-        }
-        return res.json({ message: 'Payment already recorded', payment: existing });
-      }
-      if (!['SENT', 'PARTIALLY_PAID'].includes(invoice.status)) {
-        return res.status(400).json({ message: 'Cannot record payment on ' + invoice.status + ' invoice' });
-      }
-
-      const client = await Client.findOne({ _id: invoice.client, freelancer: req.user._id });
-      if (!client) return res.status(404).json({ message: 'Client not found' });
-
-      const remainingBalance = await getInvoiceBalance(invoice._id);
-      if (amount > remainingBalance) {
-        return res.status(400).json({ message: 'Payment amount exceeds remaining balance' });
-      }
-
-      let payment;
-      try {
-        payment = await Payment.create({
-          invoice: invoice._id,
-          recordedBy: req.user._id,
-          amount, method, reference, paidOn: paidOn || new Date(), idempotencyKey,
-        });
-      } catch (error) {
-        if (error.code === 11000) {
-          const retry = await Payment.findOne({ idempotencyKey, invoice: invoice._id, recordedBy: req.user._id });
-          if (retry) return res.json({ message: 'Payment already recorded', payment: retry });
-          return res.status(409).json({ message: 'Idempotency key already in use' });
-        }
-        throw error;
-      }
-      await postPayment({
-        freelancer: req.user._id,
-        client: client._id,
-        invoice: invoice._id,
-        payment: payment._id,
-        amount,
-        memo: 'Payment of ' + amount + ' paise via ' + method,
-      });
-      const balance = await getInvoiceBalance(invoice._id);
-      invoice.status = balance === 0 ? 'PAID' : 'PARTIALLY_PAID';
-      await invoice.save();
-      return res.json({ message: 'Payment recorded successfully', payment, remainingBalance: balance, invoiceStatus: invoice.status });
-    });
+    if (idempotencyKey.startsWith('gateway:')) return res.status(400).json({ message: 'Reserved key' });
+    const result = await applyPayment({ freelancer: req.user._id, invoiceId, amount, method, reference, paidOn, idempotencyKey });
+    res.json(result);
   } catch (error) {
     next(error);
   }
@@ -110,33 +62,28 @@ export const getPayments = async (req, res, next) => {
 export const reversePayment = async (req, res, next) => {
   try {
     const candidate = await Payment.findOne({ _id: req.params.id, recordedBy: req.user._id });
-    if (!candidate) return res.status(404).json({ message: 'Payment not found' });
-
-    await withLock('invoice-' + candidate.invoice.toString(), async () => {
-      const payment = await Payment.findOne({ _id: candidate._id, recordedBy: req.user._id, status: 'COMPLETED' });
-      if (!payment) return res.status(404).json({ message: 'Payment not found' });
-      const invoice = await Invoice.findOne({ _id: payment.invoice, freelancer: req.user._id });
-      if (!invoice) return res.status(404).json({ message: 'Invoice not found' });
-
-      const entry = await LedgerEntry.findOne({ invoice: invoice._id, payment: payment._id, type: 'PAYMENT' });
-      if (!entry) return res.status(409).json({ message: 'Payment has no ledger entry' });
-      await postReversal({
-        reverses: entry._id,
-        freelancer: req.user._id,
-        client: invoice.client,
-        invoice: invoice._id,
-        payment: payment._id,
-        amount: payment.amount,
-        memo: 'Payment reversal for ' + invoice.number,
-      });
+    if (!candidate) throw financialError(404, 'Payment not found');
+    const result = await withFinancialWrite(candidate.invoice, async session => {
+      const invoice = await invoiceForWrite({ _id: candidate.invoice, freelancer: req.user._id }, session);
+      if (!invoice) throw financialError(404, 'Invoice not found');
+      await assertReconciled(invoice, session);
+      const payment = await Payment.findOne({ _id: candidate._id, invoice: invoice._id,
+        recordedBy: req.user._id, status: 'COMPLETED' }).session(session);
+      if (!payment) throw financialError(404, 'Payment not found');
+      const entry = await LedgerEntry.findOne({ invoice: invoice._id, payment: payment._id, type: 'PAYMENT' }).session(session);
+      if (!entry) throw financialError(409, 'Payment has no ledger entry');
+      await postReversal({ reverses: entry._id, freelancer: req.user._id, client: invoice.client,
+        invoice: invoice._id, payment: payment._id, amount: payment.amount,
+        memo: 'Payment reversal for ' + invoice.number }, session);
       payment.status = 'REVERSED';
-      await payment.save();
-
-      const balance = await getInvoiceBalance(invoice._id);
+      await payment.save({ session });
+      const balance = await getInvoiceBalance(invoice._id, session);
       invoice.status = balance === 0 ? 'PAID' : balance >= invoice.total ? 'SENT' : 'PARTIALLY_PAID';
-      await invoice.save();
-      res.json({ message: 'Payment reversed successfully', payment, remainingBalance: balance, invoiceStatus: invoice.status });
+      await invoice.save({ session });
+      await assertReconciled(invoice, session);
+      return { message: 'Payment reversed successfully', payment, remainingBalance: balance, invoiceStatus: invoice.status };
     });
+    res.json(result);
   } catch (error) {
     next(error);
   }

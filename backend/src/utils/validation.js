@@ -31,6 +31,7 @@ export const validateInvoiceValues = ({ items, taxRate, dueDate }) => {
     if (!item || typeof item.description !== 'string' || !item.description.trim() ||
         typeof item.quantity !== 'number' || !Number.isFinite(item.quantity) || item.quantity < 0.01 ||
         typeof item.unitPrice !== 'number' || !Number.isFinite(item.unitPrice) || item.unitPrice < 0 ||
+        Number(item.unitPrice.toFixed(2)) !== item.unitPrice ||
         !Number.isSafeInteger(Math.round(item.unitPrice * 100)) ||
         !Number.isSafeInteger(Math.round(item.quantity * Math.round(item.unitPrice * 100)))) {
       throw validationError('Invalid invoice line item');

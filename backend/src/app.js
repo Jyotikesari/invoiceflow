@@ -1,3 +1,11 @@
+import workspaceRoutes from './routes/workspace.routes.js';
+import { workspace } from './middleware/workspace.js';
+import { webhook } from './services/checkout.js';
+import { collections, receipt } from './controllers/collections.controller.js';
+import { authMiddleware } from './middleware/auth.middleware.js';
+import { requireRole } from './middleware/role.middleware.js';
+import financeRoutes from './routes/finance.routes.js';
+import { currencyCode } from './utils/finance.js';
 import express from 'express';
 import mongoose from 'mongoose';
 import cors from 'cors';
@@ -8,6 +16,7 @@ import { errorMiddleware } from './middleware/error.middleware.js';
 import authRoutes from './routes/auth.routes.js';
 import clientRoutes from './routes/client.routes.js';
 import invoiceRoutes from './routes/invoice.routes.js';
+import quoteRoutes from './routes/quote.routes.js';
 import analyticsRoutes from './routes/analytics.routes.js';
 import adminRoutes from './routes/admin.routes.js';
 
@@ -26,9 +35,17 @@ app.use(rateLimit({
   legacyHeaders: false,
 }));
 
-// Body parsing
-app.use(express.json());
+app.post('/api/razorpay/webhook', express.raw({ type: 'application/json' }), webhook);
+app.use('/api', (req, res, next) => {
+  req.currency = currencyCode(req.get('X-Currency'));
+  next();
+});
 app.use(cookieParser());
+app.use('/api/finance', express.json({ limit: '4300kb' }), financeRoutes);
+// Body parsing
+app.use('/api/invoices', express.json({ limit: '512kb' }));
+app.use('/api/quotes', express.json({ limit: '512kb' }));
+app.use(express.json());
 
 // Health check
 app.get('/health', (req, res) => {
@@ -42,9 +59,13 @@ app.get('/', (req, res) => {
 });
 
 // API routes
+app.use('/api/workspace', workspaceRoutes);
+app.get('/api/payments', authMiddleware, workspace('payments'), requireRole('FREELANCER'), collections);
+app.get('/api/payments/:id/receipt', authMiddleware, workspace('payments'), requireRole('FREELANCER', 'CLIENT'), receipt);
 app.use('/api/auth', authRoutes);
 app.use('/api/clients', clientRoutes);
 app.use('/api/invoices', invoiceRoutes);
+app.use('/api/quotes', quoteRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/admin', adminRoutes);
 

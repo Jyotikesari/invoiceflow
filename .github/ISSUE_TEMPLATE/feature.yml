@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a focused improvement to InvoiceFlow.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check whether the idea is already covered by an issue. This form is public, so use sample data rather than sharing real invoices, customer information, or payment records.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Explain who is affected and what is difficult today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should change?
+      description: Describe a small, testable outcome and any constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or examples
+      description: Include any workaround, alternative, or example that helps explain the request.

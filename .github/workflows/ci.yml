@@ -1,0 +1,282 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run unit tests
+        run: npm test -- --run
+      - name: Build frontend
+        run: npm run build
+      - name: Install Chromium headless shell
+        run: ./node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Run browser regression tests
+        run: node --test tests/modal-keyboard.mjs tests/invoice-filters.mjs
+      - name: Build and test the isolated synthetic demo
+        run: npm run test:demo
+
+  backend:
+    name: Backend integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    services:
+      mongo:
+        image: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+        ports:
+          - '127.0.0.1:27017:27017'
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Copy and verify Database Tools from the pinned MongoDB service
+        env:
+          MONGO_SERVICE_ID: ${{ job.services.mongo.id }}
+        run: |
+          [[ "$MONGO_SERVICE_ID" =~ ^[0-9a-f]{64}$ ]]
+          image='mongo@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208'
+          [[ "$(docker inspect --format '{{.Image}}' "$MONGO_SERVICE_ID")" == "$(docker image inspect --format '{{.Id}}' "$image")" ]]
+          tools=$(mktemp -d "$RUNNER_TEMP/invoiceflow-db-tools.XXXXXX")
+          for tool in mongodump mongorestore; do
+            source="$(docker exec "$MONGO_SERVICE_ID" sh -ec 'command -v "$1"' sh "$tool")"
+            [[ "$source" == "/usr/bin/$tool" ]]
+            expected="$(docker exec "$MONGO_SERVICE_ID" sha256sum "$source" | cut -d ' ' -f 1)"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+            docker cp -L "$MONGO_SERVICE_ID:$source" "$tools/$tool"
+            printf '%s  %s\n' "$expected" "$tools/$tool" | sha256sum --check
+            "$tools/$tool" --version
+          done
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
+      - name: Install backend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run tests against the disposable MongoDB service
+        env:
+          TEST_MONGO_URI: mongodb://127.0.0.1:27017/invoiceflow_test
+        run: |
+          # The suite drops databases. Never substitute a deployed database URI.
+          if [[ "$TEST_MONGO_URI" != 'mongodb://127.0.0.1:27017/invoiceflow_test' ]]; then
+            echo 'Refusing to test against a non-CI database.' >&2
+            exit 1
+          fi
+          npm test
+      - name: Exercise private backup and new-database restore using real tools
+        env:
+          INVOICEFLOW_RECOVERY_TEST_URI: mongodb://127.0.0.1:27017/invoiceflow_recovery_test
+        run: |
+          [[ "$INVOICEFLOW_RECOVERY_TEST_URI" == 'mongodb://127.0.0.1:27017/invoiceflow_recovery_test' ]]
+          node --test tests/recovery.integration.test.js
+
+  replica-finance:
+    name: Replica-set financial integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    env:
+      REPLICA_CONTAINER: invoiceflow-ci-replica-${{ github.run_id }}-${{ github.run_attempt }}
+      MONGO_IMAGE: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+    services:
+      standalone:
+        image: mongo:7.0.50@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+        ports:
+          - '127.0.0.1:37101:27017'
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.adminCommand({ ping: 1 }).ok ? 0 : 1)'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install backend dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Start and initialize a disposable single-member replica set
+        run: |
+          # Use the same port both inside and outside the container so replica
+          # discovery resolves on the runner and inside the MongoDB container.
+          # Test commands are enabled ONLY for the opt-in ambiguous-commit test.
+          docker run --detach --name "$REPLICA_CONTAINER" \
+            --publish 127.0.0.1:37102:37102 "$MONGO_IMAGE" \
+            mongod --bind_ip_all --port 37102 --replSet invoiceflow_fin_test \
+            --setParameter enableTestCommands=1
+          wait_for() {
+            local expression="$1"
+            for attempt in {1..30}; do
+              if timeout 5s docker exec "$REPLICA_CONTAINER" mongosh --norc --quiet \
+                --host 127.0.0.1 --port 37102 --eval "$expression"; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo 'Disposable replica set did not become ready' >&2
+            return 1
+          }
+          wait_for 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)'
+          timeout 30s docker exec "$REPLICA_CONTAINER" mongosh --norc --quiet \
+            --host 127.0.0.1 --port 37102 --eval \
+            'quit(rs.initiate({ _id: "invoiceflow_fin_test", members: [{ _id: 0, host: "127.0.0.1:37102" }] }).ok === 1 ? 0 : 1)'
+          wait_for 'const hello = db.hello(); quit(hello.isWritablePrimary && hello.setName === "invoiceflow_fin_test" ? 0 : 1)'
+      - name: Verify transactions, contention, rollback, and fail-closed startup
+        env:
+          TEST_TRANSACTION_MONGO_URI: mongodb://127.0.0.1:37102/invoiceflow_finance_transaction_test?replicaSet=invoiceflow_fin_test
+          TEST_TRANSACTION_STANDALONE_URI: mongodb://127.0.0.1:37101/invoiceflow_finance_transaction_test
+          TEST_TRANSACTION_FAILPOINTS: '1'
+        run: |
+          [[ "$TEST_TRANSACTION_MONGO_URI" == 'mongodb://127.0.0.1:37102/invoiceflow_finance_transaction_test?replicaSet=invoiceflow_fin_test' ]]
+          [[ "$TEST_TRANSACTION_STANDALONE_URI" == 'mongodb://127.0.0.1:37101/invoiceflow_finance_transaction_test' ]]
+          [[ "$TEST_TRANSACTION_FAILPOINTS" == 1 ]]
+          node --test --test-concurrency=1 tests/financial-transactions.test.js
+      - name: Verify quote conversion in transactional mode
+        env:
+          FINANCIAL_WRITE_MODE: transactional
+          TEST_MONGO_URI: mongodb://127.0.0.1:37102/invoiceflow_quote_transaction_test?replicaSet=invoiceflow_fin_test
+        run: |
+          [[ "$FINANCIAL_WRITE_MODE" == transactional ]]
+          [[ "$TEST_MONGO_URI" == 'mongodb://127.0.0.1:37102/invoiceflow_quote_transaction_test?replicaSet=invoiceflow_fin_test' ]]
+          node --test --test-concurrency=1 tests/quotes.test.js
+      - name: Remove the disposable replica and anonymous data volumes
+        if: always()
+        run: |
+          if docker container inspect "$REPLICA_CONTAINER" >/dev/null 2>&1; then
+            docker rm --force --volumes "$REPLICA_CONTAINER"
+          fi
+
+  compose-smoke:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and start the disposable dev stack
+        run: docker compose --project-name invoiceflow-ci up --build --wait --wait-timeout 120
+      - name: Verify the frontend and authenticated API via the Vite proxy
+        run: |
+          python3 - <<'PY'
+          import http.cookiejar
+          import json
+          import secrets
+          import time
+          import urllib.error
+          import urllib.request
+
+          # All probes stay on the local published port; do not follow redirects.
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          base = 'http://127.0.0.1:5173'
+          cookies = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(
+              urllib.request.ProxyHandler({}), NoRedirect(),
+              urllib.request.HTTPCookieProcessor(cookies),
+          )
+
+          def request(path, expected_status, data=None):
+              body = None if data is None else json.dumps(data).encode()
+              req = urllib.request.Request(base + path, data=body,
+                                           headers={'Content-Type': 'application/json'})
+              try:
+                  response = opener.open(req, timeout=5)
+              except urllib.error.HTTPError as error:
+                  response = error
+              with response:
+                  assert response.status == expected_status, (
+                      f'{path}: expected {expected_status}; got {response.status}'
+                  )
+                  return response.read()
+
+          # Compose waits for the database and API health checks. Vite has no
+          # health check, so poll its actual HTTP endpoint for readiness.
+          for attempt in range(20):
+              try:
+                  html = request('/', 200)
+                  assert b'<title>InvoiceFlow</title>' in html
+                  assert b'id="root"' in html
+                  break
+              except (urllib.error.URLError, TimeoutError, AssertionError):
+                  if attempt == 19:
+                      raise
+                  time.sleep(2)
+
+          request('/api/auth/me', 401)
+          email = f'compose-ci-{secrets.token_hex(8)}@example.test'
+          password = secrets.token_hex(24)
+          registered = json.loads(request('/api/auth/register', 201, {
+              'name': 'Compose CI Fixture', 'email': email,
+              'password': password, 'role': 'FREELANCER',
+          }))['user']
+          login = json.loads(request('/api/auth/login', 200, {
+              'email': email, 'password': password,
+          }))['user']
+          assert login['id'] == registered['id']
+          assert any(cookie.name == 'token' for cookie in cookies)
+          account = json.loads(request('/api/auth/me', 200))['user']
+          assert account['email'] == email and account['role'] == 'FREELANCER'
+          assert 'passwordHash' not in account
+          assert json.loads(request('/api/clients', 200))['clients'] == []
+          print('Compose smoke: frontend, unauthenticated rejection, registration, login and authenticated client read passed.')
+          PY
+      - name: Show Compose status on failure
+        if: failure()
+        run: docker compose --project-name invoiceflow-ci ps --all
+      - name: Remove the disposable stack and its test database
+        if: always()
+        run: docker compose --project-name invoiceflow-ci down --volumes --remove-orphans
+
+  dependency-review:
+    name: Dependency review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high

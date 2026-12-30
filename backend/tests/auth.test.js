@@ -121,6 +121,29 @@ describe('Auth API', () => {
 
       assert.strictEqual(res.body.message, 'Invalid credentials');
     });
+
+    it('preserves the expected rejection for a suspended account', async () => {
+      await User.updateOne({ _id: testUser._id }, { $set: { status: 'SUSPENDED' } });
+      try {
+        const res = await request(app).post('/api/auth/login').send({
+          email: 'test@example.com', password: 'password123',
+        }).expect(401);
+        assert.strictEqual(res.body.message, 'Account is suspended');
+      } finally {
+        await User.updateOne({ _id: testUser._id }, { $set: { status: 'ACTIVE' } });
+      }
+    });
+
+    it('does not reflect an unexpected database diagnostic to unauthenticated callers', async t => {
+      const privateDiagnostic = 'synthetic-private-driver-diagnostic';
+      t.mock.method(User, 'findOne', async () => { throw Object.assign(new Error(privateDiagnostic), { status: 401 }); });
+      const log = t.mock.method(console, 'error', () => {});
+      const res = await request(app).post('/api/auth/login').send({
+        email: 'test@example.com', password: 'password123',
+      }).expect(500);
+      assert.strictEqual(res.body.message, 'Internal server error');
+      assert.strictEqual(JSON.stringify(log.mock.calls).includes(privateDiagnostic), false);
+    });
   });
 
   describe('GET /api/auth/me', () => {

@@ -27,10 +27,10 @@ export const getInvoicePdf = async (req, res, next) => {
 
     const payments = await Payment.find({ invoice: invoice._id });
 
+    const pdfDoc = await generateInvoicePdf(invoice, payments, invoice.freelancer);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${invoice.number}.pdf"`);
 
-    const pdfDoc = await generateInvoicePdf(invoice, payments, invoice.freelancer);
     pdfDoc.pipe(res);
   } catch (error) {
     next(error);

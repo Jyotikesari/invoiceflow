@@ -35,20 +35,23 @@ export const registerUser = async ({ name, email, password, role }) => {
   return user;
 };
 
+// Only these deliberately classified failures are safe to expose to login callers.
+export class LoginRejected extends Error {}
+
 export const loginUser = async (email, password) => {
-  if (typeof email !== 'string' || typeof password !== 'string') throw new Error('Invalid credentials');
+  if (typeof email !== 'string' || typeof password !== 'string') throw new LoginRejected('Invalid credentials');
   const user = await User.findOne({ email: email.trim().toLowerCase() });
   if (!user) {
-    throw new Error('Invalid credentials');
+    throw new LoginRejected('Invalid credentials');
   }
 
   const isMatch = await comparePassword(password, user.passwordHash);
   if (!isMatch) {
-    throw new Error('Invalid credentials');
+    throw new LoginRejected('Invalid credentials');
   }
 
   if (user.status === 'SUSPENDED') {
-    throw new Error('Account is suspended');
+    throw new LoginRejected('Account is suspended');
   }
 
   return user;

@@ -1,12 +1,18 @@
+import { WorkspaceProvider } from './context/Workspace';
+import { Settings } from './pages/freelancer/Settings';
+import { AuditPage } from './pages/admin/Audit';
+import { Expenses } from './pages/freelancer/Expenses';
+import { Collections } from './pages/freelancer/Collections';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { RequireAuth } from './components/ProtectedRoute';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/Login';
 import { RegisterPage } from './pages/Register';
-import FreelancerDashboard from './pages/freelancer/Dashboard';
+import { lazy, Suspense } from 'react';
 import { ClientsPage } from './pages/freelancer/Clients';
 import { InvoicesPage } from './pages/freelancer/Invoices';
+import { QuotesPage, QuoteDetailPage } from './pages/freelancer/Quotes';
 import { InvoiceFormPage } from './pages/freelancer/InvoiceForm';
 import { InvoiceDetailPage } from './pages/freelancer/InvoiceDetail';
 import { ClientStatementPage } from './pages/freelancer/ClientStatement';
@@ -15,6 +21,9 @@ import { InvoiceViewPage } from './pages/client/InvoiceView';
 import { MyPaymentsPage } from './pages/client/MyPayments';
 import { AdminOverviewPage } from './pages/admin/AdminOverview';
 import { AdminUsersPage } from './pages/admin/AdminUsers';
+
+const Reports = lazy(() => import('./pages/freelancer/Reports'));
+const FreelancerDashboard = lazy(() => import('./pages/freelancer/Dashboard'));
 
 function HomeRedirect() {
   const { user } = useAuth();
@@ -33,11 +42,20 @@ function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/" element={<HomeRedirect />} />
 
-          <Route element={<RequireAuth><Layout /></RequireAuth>}>
+          <Route element={<RequireAuth><WorkspaceProvider><Layout /></WorkspaceProvider></RequireAuth>}>
+            <Route path="/freelancer/settings" element={<Settings />} />
+            <Route path="/admin/audit" element={<AuditPage />} />
             {/* Freelancer */}
-            <Route path="/freelancer" element={<FreelancerDashboard />} />
+            <Route path="/freelancer" element={<Suspense fallback={<div className="skeleton" role="status">Loading dashboard…</div>}><FreelancerDashboard /></Suspense>} />
+            <Route path="/freelancer/expenses" element={<Expenses />} />
+            <Route path="/freelancer/reports" element={<Suspense fallback={<div className="skeleton">Loading reports…</div>}><Reports /></Suspense>} />
+            <Route path="/freelancer/payments" element={<Collections />} />
+            <Route path="/freelancer/clients/:id" element={<Collections />} />
             <Route path="/freelancer/clients" element={<ClientsPage />} />
             <Route path="/freelancer/clients/:id/statement" element={<ClientStatementPage />} />
+            <Route path="/freelancer/quotes" element={<QuotesPage />} />
+            <Route path="/freelancer/quotes/new" element={<InvoiceFormPage quotation />} />
+            <Route path="/freelancer/quotes/:id" element={<QuoteDetailPage />} />
             <Route path="/freelancer/invoices" element={<InvoicesPage />} />
             <Route path="/freelancer/invoices/new" element={<InvoiceFormPage />} />
             <Route path="/freelancer/invoices/:id" element={<InvoiceDetailPage />} />

@@ -1,7 +1,9 @@
+import { GstSummary } from '../../components/Gst';
+import { Receipt, InvoiceActivity, PayInvoice } from '../../components/InvoiceActivity';
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import api from '../../api/client';
-import { formatMoney, formatDate } from '../../utils/formatters';
+import { formatMoney, formatDate, toPaise, lineAmountPaise } from '../../utils/formatters';
 import { ledgerBalance } from '../../utils/ledger';
 import { StatusBadge, Toast } from '../../components/Modal';
 
@@ -26,14 +28,14 @@ export function InvoiceViewPage() {
       a.download = `${data.invoice.number}.pdf`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch {
-      setToast('PDF download failed');
+    } catch (err) {
+      setToast(err.response?.status === 422 ? 'PDF unavailable: stored branding is invalid. Contact the freelancer.' : 'PDF download failed');
       setTimeout(() => setToast(''), 3000);
     }
   };
 
-  if (error) return <div className="error-text">{error}</div>;
-  if (!data) return <div className="empty">Loading…</div>;
+  if (error) return <div className="error-text" role="alert">{error}</div>;
+  if (!data) return <div className="skeleton" role="status">Loading…</div>;
 
   const { invoice, payments, ledgerEntries } = data;
   const balance = ledgerBalance(ledgerEntries);
@@ -52,7 +54,7 @@ export function InvoiceViewPage() {
         <div className="form-row">
           <div>
             <div className="muted" style={{ fontSize: '0.8rem' }}>FROM</div>
-            <strong>{invoice.freelancer?.name}</strong><br />
+            <strong>{invoice.seller?.name || invoice.freelancer?.name}</strong><br />
             <span className="muted">{invoice.freelancer?.email}</span>
           </div>
           <div>
@@ -66,36 +68,44 @@ export function InvoiceViewPage() {
         </div>
       </div>
 
+      <PayInvoice data={data} balance={balance}/>
       <div className="card">
         <h2>Items</h2>
+        <GstSummary invoice={invoice}/>
         <table>
           <thead><tr><th>Description</th><th className="num">Qty</th><th className="num">Unit price</th><th className="num">Amount</th></tr></thead>
           <tbody>
             {invoice.items.map((it, i) => (
               <tr key={i}>
-                <td>{it.description}</td>
-                <td className="num">{it.quantity}</td>
-                <td className="num">{formatMoney(it.unitPrice, invoice.currency)}</td>
-                <td className="num">{formatMoney(Math.round(it.quantity * it.unitPrice), invoice.currency)}</td>
+                <td data-label="Description">{it.description}</td>
+                <td data-label="Qty" className="num">{it.quantity}</td>
+                <td data-label="Unit price" className="num">{formatMoney(toPaise(it.unitPrice), invoice.currency)}</td>
+                <td data-label="Amount" className="num">{formatMoney(lineAmountPaise(it.quantity, it.unitPrice), invoice.currency)}</td>
               </tr>
             ))}
           </tbody>
         </table>
+        <p>Subtotal: {formatMoney(invoice.subtotal, invoice.currency)}</p>
+        {!!invoice.discountRate && <p>Discount ({invoice.discountRate}%): −{formatMoney(invoice.discountAmount, invoice.currency)}</p>}
+        <p>Tax ({invoice.taxRate}%): {formatMoney(invoice.taxAmount, invoice.currency)}</p>
+        {invoice.terms && <p>Payment terms: {invoice.terms}</p>}
+        {invoice.notes && <p>Notes: {invoice.notes}</p>}
       </div>
 
       <div className="card">
         <h2>Payment history</h2>
-        {payments.length === 0 ? (
+        {!payments.some(p => p.status === 'COMPLETED') ? (
           <div className="empty">No payments recorded yet.</div>
         ) : (
           <table>
-            <thead><tr><th>Date</th><th>Method</th><th className="num">Amount</th></tr></thead>
+            <thead><tr><th>Date</th><th>Method</th><th className="num">Amount</th><th>Receipt</th></tr></thead>
             <tbody>
               {payments.filter(p => p.status === 'COMPLETED').map(p => (
                 <tr key={p._id}>
-                  <td>{formatDate(p.paidOn)}</td>
-                  <td>{p.method.replace('_', ' ')}</td>
-                  <td className="num">{formatMoney(p.amount, invoice.currency)}</td>
+                  <td data-label="Date">{formatDate(p.paidOn)}</td>
+                  <td data-label="Method">{p.method.replace('_', ' ')}</td>
+                  <td data-label="Amount" className="num">{formatMoney(p.amount, invoice.currency)}</td>
+                  <td data-label="Receipt"><Receipt payment={p}/></td>
                 </tr>
               ))}
             </tbody>
@@ -103,6 +113,7 @@ export function InvoiceViewPage() {
         )}
       </div>
 
+      <InvoiceActivity data={data}/>
       <Toast message={toast} />
     </div>
   );
