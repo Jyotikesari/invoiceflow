@@ -13,6 +13,7 @@ export function WorkspaceTools({ links }) {
   const [events, setEvents] = useState([]);
   const [opened, setOpened] = useState(0);
   const [error, setError] = useState('');
+  const [searchStatus, setSearchStatus] = useState('idle');
   const navigate = useNavigate();
   const { user } = useAuth();
   const { shared, owner, teams, switchWorkspace } = useWorkspace();
@@ -40,16 +41,24 @@ export function WorkspaceTools({ links }) {
   }, [mode, opened]);
   useEffect(() => {
     setResults([]);
-    if (mode !== 'search' || !query.trim()) return;
+    if (mode !== 'search' || !query.trim()) {
+      setSearchStatus('idle');
+      if (mode === 'search' || !mode) setError('');
+      return;
+    }
+    setError('');
+    setSearchStatus('loading');
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      setError('');
       api.get('/workspace/search', { params: { q: query }, signal: controller.signal })
-        .then(r => setResults(r.data)).catch(() => { if (!controller.signal.aborted) setError('Search unavailable.'); });
+        .then(r => { setResults(r.data); setSearchStatus('success'); })
+        .catch(() => {
+          if (!controller.signal.aborted) { setError('Search unavailable.'); setSearchStatus('error'); }
+        });
     }, 220);
     return () => { controller.abort(); clearTimeout(timer); };
   }, [mode, query]);
-  const close = () => { setMode(''); setQuery(''); };
+  const close = () => { setMode(''); setQuery(''); setResults([]); setError(''); setSearchStatus('idle'); };
   async function mark(list) {
     try {
       await api.patch('/workspace/preferences', { read: list.map(e => e.id) });
@@ -76,7 +85,8 @@ export function WorkspaceTools({ links }) {
           onChange={e => setQuery(e.target.value)} onKeyDown={e => {
             if (e.key === 'Enter' && choices.length) { close(); navigate(choices[0].to); }
           }}/>
-        {!choices.length && <p className="empty">No matches</p>}
+        {searchStatus === 'loading' && <p className="empty" role="status">Searching…</p>}
+        {!choices.length && searchStatus === 'success' && <p className="empty">No matches</p>}
         {choices.map((item,i) => <Link className="entry" key={i} to={item.to} onClick={close}>
           <span>{item.label}</span><small>{item.detail || 'Page'}</small>
         </Link>)}
