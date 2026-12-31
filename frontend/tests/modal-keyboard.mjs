@@ -368,9 +368,11 @@ test('workspace search shows loading, empty and error states, separate from a de
     await search.press('Enter');
     await page.waitForURL('https://invoiceflow.test/freelancer/invoices');
 
-    assert.deepEqual(queries.slice(0, 6),
+    // 'Invoices' lookups are optional: the 220ms debounce may or may not
+    // fire before the query changes or Enter navigates, so filter those
+    // out and compare the remaining sequence exactly.
+    assert.deepEqual(queries.filter(query => query !== 'Invoices'),
       ['Broken lookup', 'Synthetic vendor', 'Nothing here', 'Broken lookup', 'Broken lookup', 'Broken lookup']);
-    assert.equal(queries.slice(6).every(query => query === 'Invoices'), true);
   } finally {
     releaseVendor.resolve();
     releaseEmpty.resolve();
